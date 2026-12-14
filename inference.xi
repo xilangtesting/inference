@@ -2105,11 +2105,11 @@ priv f q8_matmul(Q8 w, int64 w_off, int64 rows, int64 cols, shared<dec32> x, int
                  shared<dec32> out, int64 out_off, int64 os, bool add) {
     int64 a = 0;
     if (add) { a = 1; }
-    engine::_llm_matmul(w.q, w_off, w.s, math::div(w_off, 64) as int64, rows, cols, x, x_off, xs, t, out, out_off, os, a);
+    inference::_llm_matmul(w.q, w_off, w.s, math::div(w_off, 64) as int64, rows, cols, x, x_off, xs, t, out, out_off, os, a);
 }
 
 priv f q8_to_gpu(Q8 w, int64 w_off, int64 rows, int64 cols) {
-    array<int32> ids = engine::_gfx_q8i_rows(w.q, w_off, w.s, math::div(w_off, 64) as int64, rows,
+    array<int32> ids = inference::_gfx_q8i_rows(w.q, w_off, w.s, math::div(w_off, 64) as int64, rows,
                                              w.q, 0, w.s, 0, 0, w.q, 0, w.s, 0, 0, cols);
     return [Buffer { id: ids[0] }, Buffer { id: ids[1] }];
 }
@@ -2690,7 +2690,7 @@ f load_gguf(string path) {
 }
 
 priv f load_q8(string path, int64 off, Q8 w, int64 w_off, int64 count) {
-    return engine::_llm_load_q8(path, off, w.q, w_off, w.s, math::div(w_off, 64) as int64, count);
+    return inference::_llm_load_q8(path, off, w.q, w_off, w.s, math::div(w_off, 64) as int64, count);
 }
 
 priv f cpu_threads() {
@@ -2707,7 +2707,7 @@ f load(string path) {
 }
 
 priv f load_ximodel(string path, int64 head) {
-    array<uint8> data = engine::_llm_read_head(path, head);
+    array<uint8> data = inference::_llm_read_head(path, head);
     if (arr::len(data) == 0) {
         return res::err("Failed to read model file: " + path);
     }
@@ -2881,13 +2881,13 @@ priv f load_ximodel(string path, int64 head) {
     if (quant_type == 1) {
         pos = load_q8(path, pos, token_emb, 0, vocab_size * dim);
         for (int64 l = 0; l < n_layers; l = l + 1) {
-            pos = engine::_llm_load_f32(path, pos, rms_att, l * dim, dim);
-            pos = engine::_llm_load_f32(path, pos, rms_ffn, l * dim, dim);
+            pos = inference::_llm_load_f32(path, pos, rms_att, l * dim, dim);
+            pos = inference::_llm_load_f32(path, pos, rms_ffn, l * dim, dim);
             if (layer_types[l] == 0) {
                 int64 ai = attn_idx[l];
                 if (has_qk_norm == 1) {
-                    pos = engine::_llm_load_f32(path, pos, q_norm, ai * head_size, head_size);
-                    pos = engine::_llm_load_f32(path, pos, k_norm, ai * head_size, head_size);
+                    pos = inference::_llm_load_f32(path, pos, q_norm, ai * head_size, head_size);
+                    pos = inference::_llm_load_f32(path, pos, k_norm, ai * head_size, head_size);
                 }
                 pos = load_q8(path, pos, wq, ai * dim * dim, dim * dim);
                 pos = load_q8(path, pos, wk, ai * kv_dim * dim, kv_dim * dim);
@@ -2895,7 +2895,7 @@ priv f load_ximodel(string path, int64 head) {
                 pos = load_q8(path, pos, wo, ai * dim * dim, dim * dim);
             } else {
                 int64 ci = conv_idx[l];
-                pos = engine::_llm_load_f32(path, pos, conv_w, ci * dim * conv_kernel, dim * conv_kernel);
+                pos = inference::_llm_load_f32(path, pos, conv_w, ci * dim * conv_kernel, dim * conv_kernel);
                 pos = load_q8(path, pos, conv_in, ci * 3 * dim * dim, 3 * dim * dim);
                 pos = load_q8(path, pos, conv_out, ci * dim * dim, dim * dim);
             }
@@ -2903,7 +2903,7 @@ priv f load_ximodel(string path, int64 head) {
             pos = load_q8(path, pos, w2, l * dim * hidden_dim, dim * hidden_dim);
             pos = load_q8(path, pos, w3, l * hidden_dim * dim, hidden_dim * dim);
         }
-        pos = engine::_llm_load_f32(path, pos, rms_final, 0, dim);
+        pos = inference::_llm_load_f32(path, pos, rms_final, 0, dim);
     } else {
         return res::err("Unsupported quant_type in .ximodel");
     }
@@ -2913,7 +2913,7 @@ priv f load_ximodel(string path, int64 head) {
         lm_head = q8_new(vocab_size * dim);
         pos = load_q8(path, pos, lm_head, 0, vocab_size * dim);
     }
-    engine::_llm_close();
+    inference::_llm_close();
 
     int64 half = math::div(head_size, 2) as int64;
     array<dec32> rope_cos = [];
@@ -2935,7 +2935,7 @@ priv f load_ximodel(string path, int64 head) {
         }
     }
 
-    int64 n_workers = engine::_llm_threads(cpu_threads()) - 1;
+    int64 n_workers = inference::_llm_threads(cpu_threads()) - 1;
 
     array<Buffer> empty_bufs1 = [];
     array<Buffer> empty_bufs2 = [];
@@ -3032,7 +3032,7 @@ priv f pack_qkv_q8_to_gpu(LlmModel m, int64 ai) {
     int64 kv_dim = c.kv_dim;
     int64 qo = ai * dim * dim;
     int64 ko = ai * kv_dim * dim;
-    array<int32> ids = engine::_gfx_q8i_rows(m.wq.q, qo, m.wq.s, math::div(qo, 64) as int64, dim,
+    array<int32> ids = inference::_gfx_q8i_rows(m.wq.q, qo, m.wq.s, math::div(qo, 64) as int64, dim,
                                              m.wk.q, ko, m.wk.s, math::div(ko, 64) as int64, kv_dim,
                                              m.wv.q, ko, m.wv.s, math::div(ko, 64) as int64, kv_dim, dim);
     return [Buffer { id: ids[0] }, Buffer { id: ids[1] }];
@@ -4123,7 +4123,7 @@ priv f forward_cpu(LlmModel m, Session s, array<int64> toks, int64 i0, int64 t, 
     int64 vocab = c.vocab_size;
 
     for (int64 k = 0; k < t; k = k + 1) {
-        engine::_llm_dequant_row(m.token_emb.q, 0, m.token_emb.s, 0, dim, toks[i0 + k], s.x, k * dim);
+        inference::_llm_dequant_row(m.token_emb.q, 0, m.token_emb.s, 0, dim, toks[i0 + k], s.x, k * dim);
     }
     dec64 scale = 1.0 / math::sqrt(hs as dec64);
 
@@ -4136,7 +4136,7 @@ priv f forward_cpu(LlmModel m, Session s, array<int64> toks, int64 i0, int64 t, 
             int64 ai = c.attn_idx[l];
             int64 qo = ai * dim * dim;
             int64 ko = ai * kv_dim * dim;
-            engine::_llm_matmul3(m.wq.q, qo, m.wq.s, math::div(qo, 64) as int64, dim, s.q, 0, dim,
+            inference::_llm_matmul3(m.wq.q, qo, m.wq.s, math::div(qo, 64) as int64, dim, s.q, 0, dim,
                                  m.wk.q, ko, m.wk.s, math::div(ko, 64) as int64, kv_dim, s.k, 0, kv_dim,
                                  m.wv.q, ko, m.wv.s, math::div(ko, 64) as int64, kv_dim, s.v, 0, kv_dim,
                                  dim, s.xb, 0, dim, t);
@@ -4151,7 +4151,7 @@ priv f forward_cpu(LlmModel m, Session s, array<int64> toks, int64 i0, int64 t, 
             int64 loff = ai * c.max_seq_len * kv_dim;
             copy_shared(s.key_cache, loff + pos * kv_dim, s.k, 0, t * kv_dim);
             copy_shared(s.val_cache, loff + pos * kv_dim, s.v, 0, t * kv_dim);
-            engine::_llm_attention(s.q, 0, dim, s.key_cache, s.val_cache, loff, s.xb, 0, dim,
+            inference::_llm_attention(s.q, 0, dim, s.key_cache, s.val_cache, loff, s.xb, 0, dim,
                                    c.n_heads, c.n_kv_heads, hs, pos, t, scale);
             q8_matmul(m.wo, qo, dim, dim, s.xb, 0, dim, t, s.x, 0, dim, true);
         } else {
@@ -4182,7 +4182,7 @@ priv f forward_cpu(LlmModel m, Session s, array<int64> toks, int64 i0, int64 t, 
             rmsnorm(s.xb, k * dim, s.x, k * dim, m.rms_ffn, l * dim, dim, c.rms_eps);
         }
         int64 wo1 = l * hidden * dim;
-        engine::_llm_swiglu(m.w1.q, wo1, m.w1.s, math::div(wo1, 64) as int64,
+        inference::_llm_swiglu(m.w1.q, wo1, m.w1.s, math::div(wo1, 64) as int64,
                             m.w3.q, wo1, m.w3.s, math::div(wo1, 64) as int64,
                             hidden, dim, s.xb, 0, dim, t, s.hb, 0, s.hb2, 0, hidden);
         q8_matmul(m.w2, l * dim * hidden, dim, hidden, s.hb, 0, hidden, t, s.x, 0, dim, true);
